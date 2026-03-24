@@ -78,7 +78,9 @@ public sealed class BotBackgroundService(
 
     private async Task HandleMessageAsync(ITelegramBotClient bot, Message message, CancellationToken cancellationToken)
     {
-        if (message.From == null || message.Text == null)
+        var text = message.Text ?? message.Caption;
+
+        if (message.From == null || text == null)
         {
             return;
         }
@@ -106,7 +108,7 @@ public sealed class BotBackgroundService(
         }
 
         // TODO: Скорее всего костыль
-        if (IsAdmin(message) && !message.Text.StartsWith('/'))
+        if (IsAdmin(message) && !text.StartsWith('/'))
         {
             logger.LogInformation("Админ {Username} инициировал прямую рассылку", message.From?.Username);
 
@@ -127,13 +129,12 @@ public sealed class BotBackgroundService(
             return;
         }
 
-        var text = message.Text;
         var commandDescription = PerformanceLogger.GetCommandDescription(text);
 
         logger.LogInformation("Получено сообщение от пользователя {UserId}: {Text}", userId, text);
 
         await using var scope = serviceProvider.CreateAsyncScope();
-        var handler = scope.ServiceProvider.GetRequiredService<CommandRouter>().GetHandlerWithDefault(message.Text);
+        var handler = scope.ServiceProvider.GetRequiredService<CommandRouter>().GetHandlerWithDefault(text);
 
         var response = await PerformanceLogger.LogExecutionTimeAsync(logger,
             "команда",
