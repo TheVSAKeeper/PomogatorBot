@@ -13,7 +13,7 @@ using Serilog;
 using Serilog.Events;
 using Telegram.Bot;
 
-var logPath = Path.Combine(Environment.ProcessPath ?? Environment.CurrentDirectory, "logs", "verbose.log");
+var logPath = Path.Combine(Environment.CurrentDirectory, "logs", "verbose.log");
 
 Log.Logger = new LoggerConfiguration()
     .MinimumLevel.Override("Microsoft.AspNetCore.Hosting", LogEventLevel.Warning)

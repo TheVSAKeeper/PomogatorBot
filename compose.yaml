@@ -1,0 +1,25 @@
+﻿services:
+  pomogatorbot:
+    image: thevsakeeper/pomogatorbotweb:latest
+    depends_on:
+      - pomogator-db
+    environment:
+      - ConnectionStrings__DefaultConnection=Host=pomogator-db;Database=pomogator;Username=postgres;Password=${POSTGRES_PASSWORD}
+      - BotConfiguration__Token=${BOT_TOKEN}
+      - Admin__Username=${ADMIN_USERNAME}
+    volumes:
+      - ./logs:/app/logs
+    restart: always
+
+  pomogator-db:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_DB=pomogator
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+    volumes:
+      - pomogator-pgdata:/var/lib/postgresql/data
+    restart: always
+
+volumes:
+  pomogator-pgdata:

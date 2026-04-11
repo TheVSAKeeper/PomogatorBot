@@ -1,0 +1,34 @@
+﻿services:
+  pomogatorbot-dev:
+    container_name: pomogatorbot-dev
+    build:
+      context: .
+      dockerfile: PomogatorBot.Web/Dockerfile
+    depends_on:
+      - pomogator-db-dev
+    environment:
+      - DOTNET_ENVIRONMENT=Development
+      - ConnectionStrings__DefaultConnection=Host=pomogator-db-dev;Database=pomogator;Username=postgres;Password=dev_password
+      - BotConfiguration__Token=${BOT_TOKEN}
+      - Admin__Username=votsaveliy
+    volumes:
+      - ./logs:/app/logs
+    ports:
+      - "8080:8080"
+    restart: always
+
+  pomogator-db-dev:
+    container_name: pomogator-db-dev
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_DB=pomogator
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=dev_password
+    volumes:
+      - pomogator-pgdata-dev:/var/lib/postgresql/data
+    ports:
+      - "5433:5432"
+    restart: always
+
+volumes:
+  pomogator-pgdata-dev:

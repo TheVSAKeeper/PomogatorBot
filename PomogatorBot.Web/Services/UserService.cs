@@ -65,32 +65,6 @@ public class UserService(
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<(int Added, int Updated)> UpsertUsersAsync(List<PomogatorUser> users, CancellationToken cancellationToken = default)
-    {
-        var added = 0;
-        var updated = 0;
-
-        foreach (var importedUser in users)
-        {
-            var existing = await context.Users.FindAsync([importedUser.UserId], cancellationToken);
-
-            if (existing == null)
-            {
-                await context.Users.AddAsync(importedUser, cancellationToken);
-                added++;
-            }
-            else
-            {
-                context.Entry(existing).CurrentValues.SetValues(importedUser);
-                updated++;
-            }
-        }
-
-        await context.SaveChangesAsync(cancellationToken);
-
-        return (added, updated);
-    }
-
     public async Task<bool> SetAliasAsync(long id, string alias, CancellationToken cancellationToken = default)
     {
         var user = await GetAsync(id, cancellationToken);

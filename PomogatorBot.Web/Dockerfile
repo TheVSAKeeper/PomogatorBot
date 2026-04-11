@@ -6,6 +6,7 @@ EXPOSE 8080
 FROM mcr.microsoft.com/dotnet/sdk:9.0-alpine AS build
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
+COPY ["Directory.Build.props", "Directory.Packages.props", "./"]
 COPY ["PomogatorBot.Web/PomogatorBot.Web.csproj", "PomogatorBot.Web/"]
 RUN dotnet restore "./PomogatorBot.Web/PomogatorBot.Web.csproj"
 COPY . .
