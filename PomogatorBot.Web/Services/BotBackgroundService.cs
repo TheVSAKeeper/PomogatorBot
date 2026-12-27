@@ -5,7 +5,8 @@ using PomogatorBot.Web.Common.Keyboard;
 using PomogatorBot.Web.Common.Workflows;
 using Telegram.Bot;
 using Telegram.Bot.Exceptions;
-using Telegram.Bot.Polling;
+using System.Data.Common;
+using Microsoft.EntityFrameworkCore;
 using Telegram.Bot.Types.Enums;
 
 namespace PomogatorBot.Web.Services;
@@ -23,16 +24,6 @@ public sealed class BotBackgroundService(
         IsDisabled = true,
     };
 
-    private readonly ReceiverOptions _receiverOptions = new()
-    {
-        AllowedUpdates =
-        [
-            UpdateType.Message,
-            UpdateType.CallbackQuery,
-        ],
-        DropPendingUpdates = false,
-    };
-
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await using (var scope = serviceProvider.CreateAsyncScope())
@@ -48,7 +39,123 @@ public sealed class BotBackgroundService(
         var me = await botClient.GetMe(stoppingToken);
         logger.LogInformation("Бот @{Username} запущен", me.Username);
 
-        botClient.StartReceiving(HandleUpdateAsync, HandlePollingErrorAsync, _receiverOptions, stoppingToken);
+        await using var lifetime = serviceProvider.CreateAsyncScope();
+        var database = lifetime.ServiceProvider.GetRequiredService<PomogatorBot.Web.Infrastructure.ApplicationDbContext>();
+        await PollAsync(database.Database.GetDbConnection(), stoppingToken);
+    }
+
+    private async Task PollAsync(DbConnection connection, CancellationToken token)
+    {
+        var cursor = new TelegramCursor(connection, botClient.BotId);
+        var delay = 1;
+        while (!token.IsCancellationRequested)
+        {
+            try
+            {
+                await cursor.SynchronizeAsync(token);
+                var updates = await botClient.GetUpdates(offset: cursor.Offset,
+                    timeout: (int)botClient.Timeout.TotalSeconds,
+                    allowedUpdates: [UpdateType.Message, UpdateType.CallbackQuery], cancellationToken: token);
+                foreach (var item in updates)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (item.Id < cursor.Offset)
+                        continue;
+
+                    await HandleUpdateAsync(botClient, item, token);
+                    cursor.Advance(item.Id);
+                    await cursor.SynchronizeAsync(CancellationToken.None);
+                }
+                delay = 1;
+            }
+            catch (RequestException exception) when (token.IsCancellationRequested &&
+                exception.GetBaseException() is OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception exception) when (!token.IsCancellationRequested)
+            {
+                await HandlePollingErrorAsync(botClient, exception, token);
+                await Task.Delay(TimeSpan.FromSeconds(delay), token);
+                delay = Math.Min(60, delay * 2);
+            }
+        }
+    }
+
+    private sealed class TelegramCursor(DbConnection connection, long botId)
+    {
+        private bool _loaded;
+        private bool _dirty;
+        private long _updated;
+        private int _next;
+
+        /// <summary>Позиция следующего запроса. После недели тишины Telegram может выбрать новый начальный номер.</summary>
+        public int Offset => DateTimeOffset.UtcNow - DateTimeOffset.FromUnixTimeSeconds(_updated) >= TimeSpan.FromDays(7)
+            ? 0 : _next;
+
+        /// <summary>Запоминает обработанное обновление до записи в базу.</summary>
+        /// <param name="id">Номер обновления Telegram.</param>
+        public void Advance(int id)
+        {
+            _next = checked(id + 1);
+            _updated = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            _dirty = true;
+        }
+
+        /// <summary>При запуске читает позицию, затем сохраняет её до следующего опроса.</summary>
+        /// <param name="token">Сигнал отмены операции.</param>
+        /// <returns>Задача синхронизации с базой бота.</returns>
+        public async Task SynchronizeAsync(CancellationToken token)
+        {
+            if (_loaded && !_dirty)
+                return;
+
+            await connection.OpenAsync(token);
+            try
+            {
+                await using var command = connection.CreateCommand();
+                if (!_loaded)
+                {
+                    command.CommandText = """
+                        CREATE TABLE IF NOT EXISTS telegram_cursor (
+                            bot_id BIGINT PRIMARY KEY, next_id INTEGER NOT NULL, updated BIGINT NOT NULL)
+                        """;
+                    await command.ExecuteNonQueryAsync(token);
+                    command.CommandText = "SELECT next_id, updated FROM telegram_cursor WHERE bot_id = @bot";
+                    Bind(command, "@bot", botId);
+                    await using var reader = await command.ExecuteReaderAsync(token);
+                    if (await reader.ReadAsync(token))
+                    {
+                        _next = reader.GetInt32(0);
+                        _updated = reader.GetInt64(1);
+                    }
+                    _loaded = true;
+                    return;
+                }
+
+                command.CommandText = """
+                    INSERT INTO telegram_cursor (bot_id, next_id, updated) VALUES (@bot, @next, @updated)
+                    ON CONFLICT (bot_id) DO UPDATE SET next_id = excluded.next_id, updated = excluded.updated
+                    """;
+                Bind(command, "@bot", botId);
+                Bind(command, "@next", _next);
+                Bind(command, "@updated", _updated);
+                await command.ExecuteNonQueryAsync(token);
+                _dirty = false;
+            }
+            finally
+            {
+                await connection.CloseAsync();
+            }
+        }
+
+        private static void Bind(DbCommand command, string name, object value)
+        {
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = name;
+            parameter.Value = value;
+            command.Parameters.Add(parameter);
+        }
     }
 
     private async Task HandleUpdateAsync(ITelegramBotClient bot, Update update, CancellationToken cancellationToken)
@@ -67,6 +174,10 @@ public sealed class BotBackgroundService(
         catch (Exception exception)
         {
             logger.LogError(exception, "Обработка ошибок Update {UpdateId}", update.Id);
+            if (exception is ApiRequestException { ErrorCode: 400 or 403 })
+                return;
+
+            throw;
         }
     }
 
